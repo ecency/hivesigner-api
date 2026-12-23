@@ -3,13 +3,12 @@ import Promise from 'bluebird';
 import pkg from 'lodash';
 import { getAccount } from './client.js';
 
-const { get, has } = pkg;
+const { get, has, isEqual } = pkg;
 
 const operationAuthor = {
   vote: 'voter',
   comment: 'author',
   delete_comment: 'author',
-  custom_json: 'required_posting_auths[0]',
   comment_options: 'author',
   claim_reward_balance: 'account',
   account_update2: 'account',
@@ -31,6 +30,11 @@ export const getErrorMessage = (error) => {
 };
 
 export const isOperationAuthor = (operation, query, username) => {
+  // Its authors are lists: the posting one has to hold this account and nothing else.
+  if (operation === 'custom_json') {
+    const { required_auths = [], required_posting_auths } = query;
+    return isEqual(required_auths, []) && isEqual(required_posting_auths, [username]);
+  }
   if (Object.prototype.hasOwnProperty.call(operationAuthor, operation)) {
     const field = operationAuthor[operation];
     if (!field) { return false; }
