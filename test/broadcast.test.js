@@ -1,7 +1,7 @@
 import { test, mock, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
-import { PrivateKey } from '@ecency/sdk/hive';
+import * as hive from '@ecency/sdk/hive';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { join } from 'node:path';
 // enough: no request in this file reaches the chain.
 const keyDir = mkdtempSync(join(tmpdir(), 'hsapi-key-'));
 process.env.BROADCASTER_POSTING_WIF_FILE = join(keyDir, 'broadcaster_posting_wif');
-writeFileSync(process.env.BROADCASTER_POSTING_WIF_FILE, `${PrivateKey.fromSeed('hivesigner-api-test')}\n`);
+writeFileSync(process.env.BROADCASTER_POSTING_WIF_FILE, `${hive.PrivateKey.fromSeed('hivesigner-api-test')}\n`);
 process.env.BROADCASTER_USERNAME = 'broadcaster';
 
 // alice gave myapp posting authority, and myapp gave it to the broadcaster.
@@ -27,6 +27,23 @@ mock.module('../helpers/usage.js', {
 mock.module('../helpers/apps.js', {
   namedExports: { getAppsIndex: () => null },
 });
+
+// Stands in for the signed transaction: what would be sent is kept here.
+const sent = [];
+class FakeTransaction {
+  operations = [];
+
+  async addOperation(name, body) { this.operations.push([name, body]); }
+
+  sign() { this.signed = true; }
+
+  async broadcast() {
+    assert.ok(this.signed);
+    sent.push(...this.operations);
+    return { tx_id: 'abc' };
+  }
+}
+mock.module('@ecency/sdk/hive', { namedExports: { ...hive, Transaction: FakeTransaction } });
 
 const { default: router } = await import('../routes/api.js');
 
@@ -86,3 +103,38 @@ test('the server still answers after malformed requests', async () => {
   assert.equal(r.status, 401);
   assert.equal(r.json.error, 'unauthorized_client');
 });
+
+const customJson = (accounts) => ['custom_json', { id: 'app', json: '{}', ...accounts }];
+
+const forAlice = {
+  'only the account that posts': { required_posting_auths: ['alice'] },
+  'an empty required_auths too': { required_auths: [], required_posting_auths: ['alice'] },
+};
+
+for (const [name, accounts] of Object.entries(forAlice)) {
+  test(`a custom_json with ${name} is sent`, async () => {
+    sent.length = 0;
+    const r = await broadcast({ operations: [customJson(accounts)] });
+    assert.deepEqual(r, { status: 200, json: { result: { id: 'abc' } } });
+    assert.deepEqual(sent, [customJson({ required_auths: [], required_posting_auths: ['alice'] })]);
+  });
+}
+
+const notForAlice = {
+  'another account': { required_posting_auths: ['bob'] },
+  'two accounts': { required_posting_auths: ['alice', 'bob'] },
+  'the same account twice': { required_posting_auths: ['alice', 'alice'] },
+  'an account in required_auths': { required_auths: ['alice'], required_posting_auths: ['alice'] },
+  'accounts that are not a list': { required_posting_auths: { 0: 'alice' } },
+  'no account': {},
+};
+
+for (const [name, accounts] of Object.entries(notForAlice)) {
+  test(`a custom_json with ${name} is refused`, async () => {
+    sent.length = 0;
+    const r = await broadcast({ operations: [customJson(accounts)] });
+    assert.equal(r.status, 401);
+    assert.equal(r.json.error, 'unauthorized_client');
+    assert.deepEqual(sent, []);
+  });
+}
